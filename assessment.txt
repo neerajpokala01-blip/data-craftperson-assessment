@@ -1,0 +1,303 @@
+INCUBYTE DATA CRAFTPERSON ASSESSMENT 
+
+1.RAW/LANDING TABLES
+
+IND TABLE
+ID
+Name
+DOB
+TierCode 
+Enrollment
+Individual
+Flight_Date
+
+USA TABLE 
+ID
+Name
+DOB
+TierCode
+Enrollment
+FlightDate
+
+AUS TABLE
+Unique_ID
+Member_Name
+Tier_Type
+Data_of_Birth
+Date_of_Enrollment
+Date_of_flight
+
+
+2. RAW / LANDING TABLES
+
+CREATE TABLE raw_ind (
+    ID INT,
+    Name VARCHAR(100),
+    DOB DATE,
+    TierCode VARCHAR(20),
+    Enrollment DATE,
+    Individual VARCHAR(20),
+    Flight_Date DATE
+);
+
+CREATE TABLE raw_usa (
+    ID INT,
+    Name VARCHAR(100),
+    TierCode VARCHAR(20),
+    Enrollment DATE,
+    FlightDate DATE
+);
+
+CREATE TABLE raw_aus (
+    Unique_ID INT,
+    Member_Name VARCHAR(100),
+    Tier_Type VARCHAR(20),
+    Date_of_Birth DATE,
+    Date_of_Enrollment DATE,
+    Date_of_Flight DATE
+
+3. STAGING TABLE
+
+CREATE TABLE staging_member (
+    ID INT,
+    Name VARCHAR(100),
+    DOB DATE,
+    TierCode VARCHAR(20),
+    Enrollment DATE,
+    Individual VARCHAR(20),
+    Flight_Date DATE,
+    Age INT,
+    State_Member BOOLEAN
+);
+
+
+4. LOAD STAGING TABLE
+
+INSERT INTO staging_member
+SELECT
+    ID,
+    Name,
+    DOB,
+    TierCode,
+    Enrollment,
+    Individual,
+    Flight_Date,
+    DATEDIFF(year, DOB, CURRENT_DATE) AS Age,
+    CASE
+        WHEN DATEDIFF(day, Flight_Date, CURRENT_DATE) > 90
+        THEN TRUE
+        ELSE FALSE
+    END AS State_Member
+FROM raw_ind;
+
+5. COUNTRY-SPECIFIC TARGET TABLES
+
+CREATE TABLE target_ind (
+    ID INT,
+    Name VARCHAR(100),
+    DOB DATE,
+    TierCode VARCHAR(20),
+    Enrollment DATE,
+    Individual VARCHAR(20),
+    Flight_Date DATE,
+    Age INT,
+    State_Member BOOLEAN
+);
+
+CREATE TABLE target_usa (
+    ID INT,
+    Name VARCHAR(100),
+    TierCode VARCHAR(20),
+    Enrollment DATE,
+    Flight_Date DATE,
+    Age INT,
+    State_Member BOOLEAN
+);
+
+CREATE TABLE target_aus (
+    ID INT,
+    Name VARCHAR(100),
+    TierCode VARCHAR(20),
+    DOB DATE,
+    Enrollment DATE,
+    Flight_Date DATE,
+    Age INT,
+    State_Member BOOLEAN
+);
+
+
+6. TRANSFORMATION - LATEST RECORD WINS
+
+WITH all_members AS (
+    SELECT
+        ID,
+        Name,
+        DOB,
+        TierCode,
+        Enrollment,
+        Individual,
+        Flight_Date,
+        Age,
+        State_Member,
+        'IND' AS Country
+    FROM staging_member
+
+    UNION ALL
+
+    SELECT
+        ID,
+        Name,
+        NULL AS DOB,
+        TierCode,
+        Enrollment,
+        NULL AS Individual,
+        Flight_Date,
+        NULL AS Age,
+        NULL AS State_Member,
+        'USA' AS Country
+    FROM raw_usa
+
+    UNION ALL
+
+    SELECT
+        Unique_ID AS ID,
+        Member_Name AS Name,
+        Date_of_Birth AS DOB,
+        Tier_Type AS TierCode,
+        Date_of_Enrollment AS Enrollment,
+        NULL AS Individual,
+        Date_of_Flight AS Flight_Date,
+        NULL AS Age,
+        NULL AS State_Member,
+        'AUS' AS Country
+    FROM raw_aus
+),
+
+latest_members AS (
+    SELECT *,
+           ROW_NUMBER() OVER (
+               PARTITION BY ID
+               ORDER BY Flight_Date DESC
+           ) AS rn
+    FROM all_members
+)
+
+SELECT *
+FROM latest_members
+WHERE rn = 1;
+
+7. TRANSFORMATION LOGIC
+
+-- Latest record wins for each member
+
+WITH latest_member AS (
+    SELECT *,
+           ROW_NUMBER() OVER (
+               PARTITION BY ID
+               ORDER BY Flight_Date DESC
+           ) AS rn
+    FROM staging_member
+)
+
+-- USA members
+INSERT INTO target_usa
+(
+    ID,
+    Name,
+    TierCode,
+    Enrollment,
+    Flight_Date,
+    Age,
+    State_Member
+)
+SELECT
+    ID,
+    Name,
+    TierCode,
+    Enrollment,
+    Flight_Date,
+    Age,
+    State_Member
+FROM latest_member
+WHERE rn = 1
+  AND Individual = 'USA';
+
+-- Australia members
+INSERT INTO target_aus
+(
+    ID,
+    Name,
+    TierCode,
+    DOB,
+    Enrollment,
+    Flight_Date,
+    Age,
+    State_Member
+)
+SELECT
+    ID,
+    Name,
+    TierCode,
+    DOB,
+    Enrollment,
+    Flight_Date,
+    Age,
+    State_Member
+FROM latest_member
+WHERE rn = 1
+  AND Individual = 'AUS';
+
+8. JSON REDEMPTION FEED
+
+CREATE TABLE redemption_flat (
+    member_id INT,
+    redemption_id INT,
+    redemption_date DATE,
+    points INT
+);
+
+-- Flatten the JSON redemption feed into rows.
+-- Join the flattened data with member profile data
+-- using member_id = ID.
+
+
+The JSON redemption feed will be parsed and flattened
+into one row per redemption. The flattened table will be
+joined with the member profile table using member_id and ID.
+
+
+9. DATA VALIDATIONS
+
+-- Check mandatory fields
+SELECT *
+FROM staging_member
+WHERE ID IS NULL
+   OR Name IS NULL
+   OR TierCode IS NULL
+   OR Enrollment IS NULL
+   OR Flight_Date IS NULL;
+
+-- Check duplicate member IDs
+SELECT ID, COUNT(*) AS duplicate_count
+FROM staging_member
+GROUP BY ID
+HAVING COUNT(*) > 1;
+
+-- Check invalid TierCode values
+SELECT *
+FROM staging_member
+WHERE TierCode NOT IN ('PLT', 'GLD', 'SLV');
+
+-- Check invalid future flight dates
+SELECT *
+FROM staging_member
+WHERE Flight_Date > CURRENT_DATE;
+
+-- Check invalid negative age
+SELECT *
+FROM staging_member
+WHERE Age < 0;
+
+These validations check mandatory fields, duplicate IDs,
+invalid tier values, future flight dates, and invalid ages
+
